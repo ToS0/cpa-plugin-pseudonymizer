@@ -1,0 +1,59 @@
+// Drives cpa-reductant through its engine: once as it comes, once with every
+// kind and scope_isolation switched on, once with shape.
+package engine
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/moraxyc/cpa-reductant/internal/config"
+)
+
+type probeReductant struct {
+	n string
+	e *Engine
+}
+
+func (p probeReductant) name() string { return p.n }
+func (p probeReductant) mask(proto, _, _, caller string, body []byte) ([]byte, bool) {
+	out, err := p.e.MaskRequest(context.Background(), RequestMeta{Route: "m", Model: "m", Protocol: proto, CallerScope: caller}, body)
+	if errors.Is(err, ErrBlocked) {
+		return nil, false
+	}
+	if err != nil {
+		panic(err)
+	}
+	return out, true
+}
+func (p probeReductant) whole(proto, _, _, caller string, body []byte) []byte {
+	out, _ := p.e.RestoreResponseWithMeta(RequestMeta{Protocol: proto, Model: "m", CallerScope: caller}, "application/json", body)
+	return out
+}
+func (p probeReductant) stream(proto, _, _, caller string, events [][]byte) []byte {
+	buf := &restoreBuffer{header: http.Header{"Content-Type": {"text/event-stream"}}}
+	w := p.e.NewStreamWriterForScope(buf, caller, proto, "m")
+	for _, e := range events {
+		if _, err := w.Write(e); err != nil {
+			panic(err)
+		}
+	}
+	w.Finish()
+	return buf.Bytes()
+}
+
+func TestZZProbe(t *testing.T) {
+	words := []string{probeWord, probePerson}
+	all := map[string]bool{}
+	for _, k := range config.SupportedKinds() {
+		all[k] = true
+	}
+	std := &config.Config{Words: words}
+	max := &config.Config{Words: words, Kinds: all, ScopeIsolation: true}
+	shape := &config.Config{Words: words, Shape: true}
+	runProbe(t,
+		probeReductant{"reductant", New(std)},
+		probeReductant{"reductant+all", New(max)},
+		probeReductant{"reductant+shape", New(shape)})
+}

@@ -1,0 +1,246 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLUGIN_ID: pseudonymizer
+  # The CLIProxyAPI release every library is installed into before a release.
+  HOST_VERSION: 8.1.38
+
+jobs:
+  test:
+    name: Test ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  # The Linux libraries are built in Debian bookworm, so they load in the
+  # image of CLIProxyAPI; ubuntu-24.04 has a newer glibc.
+  build-linux:
+    name: Build linux/${{ matrix.goarch }}
+    runs-on: ${{ matrix.runner }}
+    container: golang:1.26-bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            runner: ubuntu-24.04
+          - goarch: arm64
+            runner: ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install zip
+        run: apt-get update && apt-get install -y --no-install-recommends zip
+      - name: Resolve release metadata
+        run: scripts/release-metadata.sh linux ${{ matrix.goarch }} so
+      - name: Build shared library
+        env:
+          CGO_ENABLED: 1
+          GOFLAGS: -buildvcs=false
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -buildmode=c-shared \
+            -ldflags "-s -w -X main.pluginVersion=${VERSION}" -o "dist/${LIB_NAME}" .
+          max=$(objdump -T "dist/${LIB_NAME}" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -V | tail -1)
+          echo "highest required glibc: ${max}"
+          test "$(printf '%s\n2.36\n' "${max}" | sort -V | tail -1)" = 2.36
+      - name: Package plugin
+        run: scripts/package-plugin.sh dist "${LIB_NAME}" "${ARCHIVE_NAME}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux_${{ matrix.goarch }}
+          path: |
+            ${{ env.ARCHIVE_NAME }}
+            ${{ env.ARCHIVE_NAME }}.sha256
+          if-no-files-found: error
+
+  build-native:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: amd64
+            runner: macos-15-intel
+            ext: dylib
+          - goos: darwin
+            goarch: arm64
+            runner: macos-15
+            ext: dylib
+          - goos: windows
+            goarch: amd64
+            runner: windows-2025
+            ext: dll
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Resolve release metadata
+        run: scripts/release-metadata.sh ${{ matrix.goos }} ${{ matrix.goarch }} ${{ matrix.ext }}
+      - name: Build shared library
+        env:
+          CGO_ENABLED: 1
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -buildmode=c-shared \
+            -ldflags "-s -w -X main.pluginVersion=${VERSION}" -o "dist/${LIB_NAME}" .
+      - name: Package plugin
+        run: scripts/package-plugin.sh dist "${LIB_NAME}" "${ARCHIVE_NAME}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.goos }}_${{ matrix.goarch }}
+          path: |
+            ${{ env.ARCHIVE_NAME }}
+            ${{ env.ARCHIVE_NAME }}.sha256
+          if-no-files-found: error
+
+  build-windows-arm64:
+    name: Build windows/arm64
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Resolve release metadata
+        id: release_metadata
+        run: scripts/release-metadata.sh windows arm64
+      - name: Build Windows ARM64 shared library
+        timeout-minutes: 45
+        uses: go-cross/cgo-actions@v1
+        env:
+          GOFLAGS: -trimpath -buildmode=c-shared
+        with:
+          dir: .
+          packages: .
+          targets: windows-arm64
+          out-dir: dist/windows-arm64
+          output: ${{ env.PLUGIN_ID }}.dll
+          flags: -ldflags=-s -w
+          x-flags: main.pluginVersion=${{ steps.release_metadata.outputs.version }}
+      - name: Package plugin
+        run: scripts/package-plugin.sh dist/windows-arm64 "${PLUGIN_ID}.dll" "${ARCHIVE_NAME}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows_arm64
+          path: |
+            ${{ env.ARCHIVE_NAME }}
+            ${{ env.ARCHIVE_NAME }}.sha256
+          if-no-files-found: error
+
+  # Every archive is installed into the real CLIProxyAPI on its own platform.
+  probe:
+    name: Probe ${{ matrix.target }}
+    needs: [build-linux, build-native, build-windows-arm64]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux_amd64, runner: ubuntu-24.04, host: linux_amd64.tar.gz}
+          - {target: linux_arm64, runner: ubuntu-24.04-arm, host: linux_aarch64.tar.gz}
+          - {target: darwin_amd64, runner: macos-15-intel, host: darwin_amd64.tar.gz}
+          - {target: darwin_arm64, runner: macos-15, host: darwin_aarch64.tar.gz}
+          - {target: windows_amd64, runner: windows-2025, host: windows_amd64.zip}
+          - {target: windows_arm64, runner: windows-11-arm, host: windows_aarch64.zip}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: probe/plugin
+      - name: Fetch CLIProxyAPI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: CLIProxyAPI_${{ env.HOST_VERSION }}_${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          mkdir -p probe/host && cd probe/host
+          gh release download "v${HOST_VERSION}" -R router-for-me/CLIProxyAPI -p "${ARCHIVE}" -p checksums.txt
+          want=$(awk -v f="${ARCHIVE}" '$2 == f || $2 == "*" f {print $1}' checksums.txt)
+          got=$( (sha256sum "${ARCHIVE}" 2>/dev/null || shasum -a 256 "${ARCHIVE}") | awk '{print $1}')
+          test -n "${want}" && test "${want}" = "${got}"
+          case "${ARCHIVE}" in
+            *.zip) unzip -q "${ARCHIVE}" ;;
+            *) tar -xzf "${ARCHIVE}" ;;
+          esac
+      - name: Install the plugin and drive the proxy
+        timeout-minutes: 5
+        env:
+          CGO_ENABLED: 0
+        run: |
+          set -euo pipefail
+          unzip -q probe/plugin/*.zip -d probe/plugin
+          library=$(ls probe/plugin/${PLUGIN_ID}.*)
+          host=$(ls probe/host/cli-proxy-api* | head -1)
+          go run ./internal/hostprobe -host "${host}" -plugin "${library}"
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, probe]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64 windows_amd64 windows_arm64; do
+            test -f "dist/${PLUGIN_ID}_${GITHUB_REF_NAME#v}_${target}.zip"
+          done
+          sort dist/*.sha256 > dist/checksums.txt
+          awk 'NF != 2 || $1 !~ /^[0-9a-fA-F]{64}$/ { print "invalid checksum line " NR ": " $0; bad=1 } END { exit bad }' dist/checksums.txt
+          (cd dist && sha256sum -c checksums.txt)
+          gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/checksums.txt tools/machine-ids.py \
+            --verify-tag --title "${GITHUB_REF_NAME}" --generate-notes

@@ -1,0 +1,85 @@
+// Drives this plugin: once as it comes, once with the digit rules of the
+// library switched on.
+package main
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+)
+
+type probePseudonymizer struct {
+	n string
+	p *pseudonymizerPlugin
+}
+
+func (s probePseudonymizer) name() string { return s.n }
+func (s probePseudonymizer) mask(proto, req, session, caller string, body []byte) ([]byte, bool) {
+	r, err := s.p.InterceptRequestBeforeAuth(context.Background(), pluginapi.RequestInterceptRequest{
+		RequestID: req, SourceFormat: proto, Model: "m",
+		Headers:  http.Header{"X-Claude-Code-Session-Id": {session}},
+		Metadata: map[string]any{"caller_scope": caller},
+		Body:     body,
+	})
+	if err != nil {
+		panic(err)
+	}
+	if r.Terminate {
+		return nil, false
+	}
+	if len(r.Body) == 0 {
+		return body, true
+	}
+	return r.Body, true
+}
+func (s probePseudonymizer) whole(proto, req, _, _ string, body []byte) []byte {
+	r, err := s.p.InterceptResponse(context.Background(), pluginapi.ResponseInterceptRequest{RequestID: req, SourceFormat: proto, Model: "m", Body: body})
+	if err != nil {
+		panic(err)
+	}
+	if len(r.Body) == 0 {
+		return body
+	}
+	return r.Body
+}
+func (s probePseudonymizer) stream(proto, req, _, _ string, events [][]byte) []byte {
+	ctx := context.Background()
+	if _, err := s.p.InterceptStreamChunk(ctx, pluginapi.StreamChunkInterceptRequest{RequestID: req, SourceFormat: proto, Model: "m", ChunkIndex: pluginapi.StreamChunkHeaderInitIndex}); err != nil {
+		panic(err)
+	}
+	var out []byte
+	for i, e := range events {
+		r, err := s.p.InterceptStreamChunk(ctx, pluginapi.StreamChunkInterceptRequest{RequestID: req, SourceFormat: proto, Model: "m", ChunkIndex: i, Body: e})
+		if err != nil {
+			panic(err)
+		}
+		switch {
+		case r.DropChunk:
+		case len(r.Body) > 0:
+			out = append(out, r.Body...)
+		default:
+			out = append(out, e...)
+		}
+	}
+	return out
+}
+
+func TestZZProbe(t *testing.T) {
+	plugin := func(name, extra string) probePseudonymizer {
+		config := "terms:\n  - {value: " + probeWord + ", kind: person}\n  - {value: " + probePerson + ", kind: person}\n" + extra
+		built, err := buildPlugin([]byte(config), t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := built.Capabilities.RequestInterceptor.(*pseudonymizerPlugin)
+		if p.blocked != nil {
+			t.Fatal(p.blocked)
+		}
+		return probePseudonymizer{name, p}
+	}
+	runProbe(t,
+		plugin("pseudonymizer", ""),
+		plugin("pseudonymizer+digits", "packyme: {phone: true, id: true, bank_card: true}\n"))
+}

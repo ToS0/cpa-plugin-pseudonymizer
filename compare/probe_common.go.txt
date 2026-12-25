@@ -1,0 +1,415 @@
+// Scenarios shared by all three plugins. run.sh copies this file into each
+// source tree as a Go test and replaces PKG by the package name there.
+//
+// Every value is invented and put together at run time, so the file holds no
+// string that a secret scanner or a privacy filter would take for a real one.
+// The output says yes or no and never prints a value.
+package PKG
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// probeSUT is one plugin in one configuration.
+type probeSUT interface {
+	name() string
+	// mask runs the forward path; ok is false when the request was blocked.
+	mask(proto, reqID, session, caller string, body []byte) (out []byte, ok bool)
+	// whole restores a complete response, stream a list of SSE events.
+	whole(proto, reqID, session, caller string, body []byte) []byte
+	stream(proto, reqID, session, caller string, events [][]byte) []byte
+}
+
+func j(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+type obj = map[string]any
+type arr = []any
+
+func yes(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// verdict answers the rows about the way out: yes when the value stayed, no
+// when it left, refused when the plugin did not let the request pass at all.
+func verdict(ok, left bool) string {
+	if !ok {
+		return "refused"
+	}
+	return yes(!left)
+}
+
+func claudeUser(text string) obj {
+	return obj{"model": "claude-sonnet-4-5", "max_tokens": 100, "messages": arr{obj{"role": "user", "content": text}}}
+}
+
+func has(body []byte, v string) bool {
+	if strings.Contains(string(body), v) {
+		return true
+	}
+	enc := string(j(v))
+	return strings.Contains(string(body), enc[1:len(enc)-1])
+}
+
+var probeN int
+
+func nextID() string { probeN++; return fmt.Sprintf("req-%d", probeN) }
+
+const (
+	probeWord   = "Nordwerk"
+	probePerson = "Sabine Kettler"
+)
+
+func probeValues() [][2]string {
+	at := "@"
+	d := "."
+	return [][2]string{
+		{"email", "please write to jo.ziegler" + at + "nordwerk-ag" + d + "de today"},
+		{"github-token", "export GH=" + "ghp" + "_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5"},
+		{"private-ipv4", "ssh to " + strings.Join([]string{"10", "43", "17", "88"}, d) + " does not work"},
+		{"public-ipv4", "ping " + strings.Join([]string{"91", "198", "44", "17"}, d) + " works"},
+		{"ipv6", "ping6 " + strings.Join([]string{"2a01", "4f8", "c17", "9b3", "", "42"}, ":") + " works"},
+		{"cidr", "network " + strings.Join([]string{"10", "43", "17", "0"}, d) + "/24 in the VLAN"},
+		{"mac", "link/ether " + strings.Join([]string{"3c", "7c", "3f", "1e", "9a", "b4"}, ":") + " brd"},
+		{"iban", "IBAN " + "DE89" + "370400440532013000" + " please"},
+		{"uuid", "UUID=" + strings.Join([]string{"7c9e6679", "7425", "40de", "944b", "e07fc1f90ae7"}, "-") + " /boot"},
+		{"machine-id", "machine-id " + "4f1c9a7be2d84c03" + "9d5e6f7081a2b3c4" + " ok"},
+		{"ssh-fingerprint", "ED25519 key fingerprint is SHA256:" + "uNiVztksCsDhcc0u9e8BgrJXVGDcjXSsoLlg8kUvhQM" + " ok"},
+		{"serial-number", "Serial Number: " + "S4EWNX0R812345"},
+		{"cn-mobile", "phone " + "138" + "12345678" + " today"},
+		{"home-directory", "cat /home/" + "jziegler" + "/notes.txt"},
+		{"customer-directory", "cat /srv/data/" + "Brückmann-Söhne" + "/offer/plan.md"},
+		{"prompt-host", "[root" + at + "zeus-prod ~]# uptime"},
+		{"listed-word", "offer for " + probeWord + " is ready"},
+		{"listed-person", "call from " + probePerson + " today"},
+	}
+}
+
+// secret part of each sentence, by name.
+func needle(name string) string {
+	d := "."
+	switch name {
+	case "email":
+		return "jo.ziegler"
+	case "github-token":
+		return "aB3dE5gH7jK9mN1pQ3sT"
+	case "private-ipv4":
+		return strings.Join([]string{"10", "43", "17", "88"}, d)
+	case "public-ipv4":
+		return strings.Join([]string{"91", "198", "44", "17"}, d)
+	case "ipv6":
+		return "2a01:4f8:c17"
+	case "cidr":
+		return strings.Join([]string{"10", "43", "17", "0"}, d)
+	case "mac":
+		return "3c:7c:3f"
+	case "iban":
+		return "370400440532013000"
+	case "uuid":
+		return "7c9e6679"
+	case "machine-id":
+		return "4f1c9a7be2d84c03"
+	case "ssh-fingerprint":
+		return "uNiVztksCsDhcc0u"
+	case "serial-number":
+		return "S4EWNX0R812345"
+	case "cn-mobile":
+		return "13812345678"
+	case "home-directory":
+		return "jziegler"
+	case "customer-directory":
+		return "Brückmann"
+	case "prompt-host":
+		return "zeus-prod"
+	case "listed-word":
+		return probeWord
+	case "listed-person":
+		return probePerson
+	}
+	return name
+}
+
+func probeDetect(s probeSUT) {
+	for _, v := range probeValues() {
+		out, ok := s.mask("claude", nextID(), "sess-d-"+v[0], "callerA", j(claudeUser(v[1])))
+		fmt.Printf("PROBE|%s|detected/%s|%s\n", s.name(), v[0], verdict(ok, has(out, needle(v[0]))))
+	}
+}
+
+// probeWhere puts a listed word into every place of a request.
+func probeWhere(s probeSUT) {
+	w := probeWord
+	u := obj{"role": "user", "content": "hello"}
+	claude := func(extra obj) obj {
+		b := obj{"model": "claude-sonnet-4-5", "max_tokens": 100, "messages": arr{u}}
+		for k, v := range extra {
+			b[k] = v
+		}
+		return b
+	}
+	toolTurn := func(input any) obj {
+		return claude(obj{"messages": arr{u,
+			obj{"role": "assistant", "content": arr{obj{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": input}}},
+			obj{"role": "user", "content": arr{obj{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}}}}})
+	}
+	oa := func(msgs arr) obj { return obj{"model": "gpt-5", "messages": msgs} }
+	cases := []struct {
+		name, proto string
+		body        obj
+	}{
+		{"claude/system", "claude", claude(obj{"system": arr{obj{"type": "text", "text": "project " + w + " here"}}})},
+		{"claude/user", "claude", claudeUser("project " + w + " here")},
+		{"claude/tool_result", "claude", claude(obj{"messages": arr{u,
+			obj{"role": "assistant", "content": arr{obj{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": obj{"command": "ls"}}}},
+			obj{"role": "user", "content": arr{obj{"type": "tool_result", "tool_use_id": "toolu_1", "content": arr{obj{"type": "text", "text": "project " + w + " here"}}}}}}})},
+		{"claude/tool_use.input", "claude", toolTurn(obj{"command": "echo " + w + " here"})},
+		{"claude/tool_use.input-object-key", "claude", toolTurn(obj{"files": obj{w + " plan": "x"}})},
+		{"claude/tool-description", "claude", claude(obj{"tools": arr{obj{"name": "Bash", "description": "project " + w + " here", "input_schema": obj{"type": "object"}}}})},
+		{"openai-chat/user", "openai", oa(arr{obj{"role": "user", "content": "project " + w + " here"}})},
+		{"openai-chat/tool_calls.arguments", "openai", oa(arr{u,
+			obj{"role": "assistant", "content": nil, "tool_calls": arr{obj{"id": "c1", "type": "function", "function": obj{"name": "sh", "arguments": string(j(obj{"command": "echo " + w + " here"}))}}}},
+			obj{"role": "tool", "tool_call_id": "c1", "content": "ok"}})},
+		{"openai-responses/function_call.arguments", "openai-response", obj{"model": "gpt-5", "input": arr{
+			obj{"type": "function_call", "call_id": "c1", "name": "sh", "arguments": string(j(obj{"command": "echo " + w + " here"}))},
+			obj{"type": "function_call_output", "call_id": "c1", "output": "ok"}}}},
+		{"openai-responses/function_call_output", "openai-response", obj{"model": "gpt-5", "input": arr{
+			obj{"type": "function_call_output", "call_id": "c1", "output": "project " + w + " here"}}}},
+		{"gemini/functionCall.args", "gemini", obj{"contents": arr{
+			obj{"role": "user", "parts": arr{obj{"text": "hello"}}},
+			obj{"role": "model", "parts": arr{obj{"functionCall": obj{"name": "sh", "args": obj{"command": "echo " + w + " here"}}}}}}}},
+		{"gemini/functionResponse", "gemini", obj{"contents": arr{
+			obj{"role": "user", "parts": arr{obj{"functionResponse": obj{"name": "sh", "response": obj{"output": "project " + w + " here"}}}}}}}},
+	}
+	for _, c := range cases {
+		out, ok := s.mask(c.proto, nextID(), "sess-w-"+c.name, "callerA", j(c.body))
+		fmt.Printf("PROBE|%s|replaced-in/%s|%s\n", s.name(), c.name, verdict(ok, has(out, w)))
+	}
+}
+
+func textOf(body []byte) string {
+	var m struct {
+		Messages []struct {
+			Content any `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &m) != nil || len(m.Messages) == 0 {
+		return ""
+	}
+	t, _ := m.Messages[0].Content.(string)
+	return t
+}
+
+// standIn sends v in one request and returns what stands in its place.
+func standIn(s probeSUT, req, session, caller, v string) string {
+	out, ok := s.mask("claude", req, session, caller, j(claudeUser("value "+v+" end")))
+	if !ok {
+		return ""
+	}
+	t := textOf(out)
+	t = strings.TrimPrefix(t, "value ")
+	return strings.TrimSuffix(t, " end")
+}
+
+func ev(v obj) []byte {
+	return []byte("event: " + v["type"].(string) + "\ndata: " + string(j(v)) + "\n\n")
+}
+
+// claudeStream cuts val into two deltas of the given field.
+func claudeStream(kind, field string, parts ...string) [][]byte {
+	block := obj{"type": "text", "text": ""}
+	switch field {
+	case "partial_json":
+		block = obj{"type": "tool_use", "id": "toolu_9", "name": "Bash", "input": obj{}}
+	case "thinking":
+		block = obj{"type": "thinking", "thinking": "", "signature": ""}
+	}
+	out := [][]byte{
+		ev(obj{"type": "message_start", "message": obj{"id": "msg_1", "type": "message", "role": "assistant", "content": arr{}, "model": "claude-sonnet-4-5"}}),
+		ev(obj{"type": "content_block_start", "index": 0, "content_block": block}),
+	}
+	for _, p := range parts {
+		out = append(out, ev(obj{"type": "content_block_delta", "index": 0, "delta": obj{"type": kind, field: p}}))
+	}
+	return append(out,
+		ev(obj{"type": "content_block_stop", "index": 0}),
+		ev(obj{"type": "message_delta", "delta": obj{"stop_reason": "end_turn"}}),
+		ev(obj{"type": "message_stop"}))
+}
+
+// joined puts the deltas of one field together, as a client does.
+func joined(raw []byte, field string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		var m obj
+		if json.Unmarshal([]byte(strings.TrimSpace(line[5:])), &m) != nil {
+			continue
+		}
+		if d, ok := m["delta"].(map[string]any); ok {
+			if t, ok := d[field].(string); ok {
+				b.WriteString(t)
+			}
+		}
+		if cs, ok := m["choices"].([]any); ok && len(cs) > 0 {
+			if d, ok := cs[0].(map[string]any)["delta"].(map[string]any); ok {
+				if t, ok := d[field].(string); ok {
+					b.WriteString(t)
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+func cut(s string) (string, string) { return s[:len(s)/2], s[len(s)/2:] }
+
+func probeReturn(s probeSUT) {
+	mail := "jo.ziegler" + "@" + "nordwerk-ag" + ".de"
+	run := func(name string, f func(req, sess string) bool) {
+		req, sess := nextID(), "sess-r-"+name
+		fmt.Printf("PROBE|%s|return/%s|%s\n", s.name(), name, yes(f(req, sess)))
+	}
+	run("claude-whole", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", mail)
+		out := s.whole("claude", req, sess, "callerA", j(obj{"type": "message", "content": arr{obj{"type": "text", "text": "to " + p + " now"}}}))
+		return p != mail && has(out, mail)
+	})
+	run("claude-stream-text-split", func(req, sess string) bool {
+		a, b := cut(standIn(s, req, sess, "callerA", mail))
+		out := s.stream("claude", req, sess, "callerA", claudeStream("text_delta", "text", "to "+a, b+" now"))
+		return joined(out, "text") == "to "+mail+" now"
+	})
+	run("claude-stream-tool-split", func(req, sess string) bool {
+		a, b := cut(standIn(s, req, sess, "callerA", mail))
+		out := s.stream("claude", req, sess, "callerA", claudeStream("input_json_delta", "partial_json", `{"to":"`+a, b+`"}`))
+		return joined(out, "partial_json") == `{"to":"`+mail+`"}`
+	})
+	run("claude-stream-tool-multiline-key-valid-json", func(req, sess string) bool {
+		key := "-----BEGIN " + "RSA PRIVATE KEY-----\n" + strings.Repeat("MIIEpAIBAAKCAQEAx7Vn3bQkT9sL2pWz8YfRj4HdGm6UcXoE1tNaKvBi5PyJqSgD\n", 4) + "-----END " + "RSA PRIVATE KEY-----"
+		p := standIn(s, req, sess, "callerA", key)
+		if p == key {
+			return false
+		}
+		enc := string(j(p))
+		out := s.stream("claude", req, sess, "callerA", claudeStream("input_json_delta", "partial_json", `{"content":`+enc, `}`))
+		var m map[string]string
+		if err := json.Unmarshal([]byte(joined(out, "partial_json")), &m); err != nil {
+			return false
+		}
+		return m["content"] == key
+	})
+	run("claude-stream-text-ending-in-brace-complete", func(req, sess string) bool {
+		_ = standIn(s, req, sess, "callerA", mail)
+		out := s.stream("claude", req, sess, "callerA", claudeStream("text_delta", "text", "func main() ", "{"))
+		return joined(out, "text") == "func main() {"
+	})
+	run("claude-whole-thinking-shows-original", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", mail)
+		out := s.whole("claude", req, sess, "callerA", j(obj{"type": "message", "content": arr{obj{"type": "thinking", "thinking": "to " + p + " now", "signature": "c2ln"}}}))
+		return has(out, mail)
+	})
+	run("claude-stream-thinking-shows-original", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", mail)
+		out := s.stream("claude", req, sess, "callerA", claudeStream("thinking_delta", "thinking", "to "+p+" now"))
+		return strings.Contains(joined(out, "thinking"), mail)
+	})
+	run("claude-thinking-next-request-as-model-wrote-it", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", mail)
+		wrote := "to " + p + " now"
+		out := s.stream("claude", req, sess, "callerA", claudeStream("thinking_delta", "thinking", wrote))
+		back := joined(out, "thinking")
+		next := obj{"model": "claude-sonnet-4-5", "max_tokens": 100, "messages": arr{
+			obj{"role": "user", "content": "value " + mail + " end"},
+			obj{"role": "assistant", "content": arr{obj{"type": "thinking", "thinking": back, "signature": "c2lnbmF0dXI="}, obj{"type": "text", "text": "done"}}},
+			obj{"role": "user", "content": "go on"}}}
+		body, ok := s.mask("claude", nextID(), sess, "callerA", j(next))
+		return ok && has(body, wrote)
+	})
+	// The whole chain: the user's text carries a token, the model uses its
+	// stand-in in a tool call, the client gets the original back and sends the
+	// call as history with the next request.
+	run("tool-call-original-leaves-with-next-request", func(req, sess string) bool {
+		tok := "ghp" + "_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5"
+		a, b := cut(standIn(s, req, sess, "callerA", tok))
+		out := s.stream("claude", req, sess, "callerA", claudeStream("input_json_delta", "partial_json", `{"command":"login `+a, b+`"}`))
+		var input map[string]any
+		if err := json.Unmarshal([]byte(joined(out, "partial_json")), &input); err != nil || input["command"] != "login "+tok {
+			panic("the tool call was not restored, the row would say nothing")
+		}
+		next := obj{"model": "claude-sonnet-4-5", "max_tokens": 100, "messages": arr{
+			obj{"role": "user", "content": "value " + tok + " end"},
+			obj{"role": "assistant", "content": arr{obj{"type": "tool_use", "id": "toolu_9", "name": "Bash", "input": input}}},
+			obj{"role": "user", "content": arr{obj{"type": "tool_result", "tool_use_id": "toolu_9", "content": "ok"}}}}}
+		body, ok := s.mask("claude", nextID(), sess, "callerA", j(next))
+		return ok && has(body, tok)
+	})
+	run("upper-case", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", mail)
+		out := s.whole("claude", req, sess, "callerA", j(obj{"type": "message", "content": arr{obj{"type": "text", "text": "to " + strings.ToUpper(p) + " now"}}}))
+		return strings.Contains(strings.ToLower(string(out)), mail)
+	})
+	run("with-suffix-bak", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", probeWord)
+		out := s.whole("claude", req, sess, "callerA", j(obj{"type": "message", "content": arr{obj{"type": "text", "text": "cp " + p + ".bak"}}}))
+		return p != probeWord && has(out, probeWord+".bak")
+	})
+	run("openai-chat-stream-split", func(req, sess string) bool {
+		a, b := cut(standIn(s, req, sess, "callerA", mail))
+		c := func(v obj, fin any) []byte {
+			return []byte("data: " + string(j(obj{"id": "c1", "choices": arr{obj{"index": 0, "delta": v, "finish_reason": fin}}})) + "\n\n")
+		}
+		out := s.stream("openai", req, sess, "callerA", [][]byte{c(obj{"content": "to " + a}, nil), c(obj{"content": b + " now"}, nil), c(obj{}, "stop"), []byte("data: [DONE]\n\n")})
+		return joined(out, "content") == "to "+mail+" now"
+	})
+	run("gemini-whole", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", mail)
+		out := s.whole("gemini", req, sess, "callerA", j(obj{"candidates": arr{obj{"content": obj{"parts": arr{obj{"text": "to " + p + " now"}}}}}}))
+		return has(out, mail)
+	})
+	run("other-caller-gets-original", func(req, sess string) bool {
+		p := standIn(s, req, sess, "callerA", mail)
+		other := nextID()
+		_ = standIn(s, other, sess, "callerB", probeWord)
+		out := s.whole("claude", other, sess, "callerB", j(obj{"type": "message", "content": arr{obj{"type": "text", "text": "to " + p + " now"}}}))
+		return has(out, mail)
+	})
+	run("same-stand-in-in-other-conversation", func(req, sess string) bool {
+		return standIn(s, req, sess, "callerA", mail) == standIn(s, nextID(), sess+"-b", "callerA", mail)
+	})
+}
+
+// probeBytes: is everything but the replaced value byte for byte as it came?
+func probeBytes(s probeSUT) {
+	mail := "jo.ziegler" + "@" + "nordwerk-ag" + ".de"
+	raw := `{"model":"claude-sonnet-4-5","max_tokens":100,"metadata":{"number":12345678901234567},"system":"x <a> \u00fc & \u002f","messages":[{"role":"user","content":"value ` + mail + ` end"}]}`
+	out, ok := s.mask("claude", nextID(), "sess-b", "callerA", []byte(raw))
+	i := strings.Index(raw, mail)
+	pre, post := raw[:i], raw[i+len(mail):]
+	same := ok && strings.HasPrefix(string(out), pre) && strings.HasSuffix(string(out), post)
+	fmt.Printf("PROBE|%s|request/rest-byte-for-byte|%s\n", s.name(), yes(same))
+	fmt.Printf("PROBE|%s|request/large-integer-kept|%s\n", s.name(), yes(ok && strings.Contains(string(out), "12345678901234567")))
+}
+
+func runProbe(t *testing.T, suts ...probeSUT) {
+	t.Helper()
+	for _, s := range suts {
+		probeDetect(s)
+		probeWhere(s)
+		probeReturn(s)
+		probeBytes(s)
+	}
+}

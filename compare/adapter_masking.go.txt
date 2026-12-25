@@ -1,0 +1,73 @@
+// Drives cpa-masking through its service: once as it comes, once with public
+// addresses switched on. The request runs through both hooks, before and after
+// authentication, as it does in the proxy.
+package masking
+
+import (
+	"context"
+	"testing"
+)
+
+type probeMasking struct {
+	n   string
+	svc *Service
+}
+
+func (p probeMasking) name() string { return p.n }
+func (p probeMasking) mask(proto, req, _, caller string, body []byte) ([]byte, bool) {
+	for _, before := range []bool{true, false} {
+		r, err := p.svc.InterceptRequest(context.Background(), RequestInterceptRequest{RequestID: req, SourceFormat: proto, Model: "m", Body: body, CallerScope: caller}, before)
+		if err != nil {
+			panic(err)
+		}
+		if r.Terminate {
+			return nil, false
+		}
+		if len(r.Body) > 0 {
+			body = r.Body
+		}
+	}
+	return body, true
+}
+func (p probeMasking) whole(proto, req, _, _ string, body []byte) []byte {
+	r, err := p.svc.InterceptResponse(context.Background(), ResponseInterceptRequest{RequestID: req, SourceFormat: proto, Model: "m", Body: body})
+	if err != nil {
+		panic(err)
+	}
+	if len(r.Body) == 0 {
+		return body
+	}
+	return r.Body
+}
+func (p probeMasking) stream(proto, req, _, _ string, events [][]byte) []byte {
+	var out []byte
+	for i, e := range events {
+		r, err := p.svc.InterceptStreamChunk(context.Background(), StreamChunkInterceptRequest{RequestID: req, ChunkIndex: i, Body: e})
+		if err != nil {
+			panic(err)
+		}
+		switch {
+		case r.DropChunk:
+		case len(r.Body) > 0:
+			out = append(out, r.Body...)
+		default:
+			out = append(out, e...)
+		}
+	}
+	p.svc.HandleRequestComplete(RequestCompletion{RequestID: req})
+	return out
+}
+
+func TestZZProbe(t *testing.T) {
+	build := func(n string, all bool) probeSUT {
+		cfg := DefaultConfig()
+		cfg.RedactWords = []string{probeWord, probePerson}
+		cfg.RedactPublicIP = all
+		svc, err := NewService(cfg, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return probeMasking{n, svc}
+	}
+	runProbe(t, build("masking", false), build("masking+ip", true))
+}
