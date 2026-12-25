@@ -503,6 +503,7 @@ make clean
 ```text
 main.go                 插件元数据、注册和构建入口
 abi.go                  CLIProxyAPI 插件 ABI 适配
+bridge_darwin_amd64.c   Intel Mac 上的入口，隔开代理与插件各自的 Go 运行时
 interceptor.go          请求拦截：正向路径
 response.go             非流式响应的还原路径
 stream.go               流式响应的还原路径，扣留与冲刷
@@ -531,6 +532,6 @@ privacyfilter => github.com/rheodev/privacy-filter
 
 ## 来源
 
-- 本插件最初是单向脱敏插件 [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter) 的分支，仍包含其以 MIT 许可证发布的部分代码。分支的历史保存在 [ToS0/cpa-plugin-privacyfilter](https://github.com/ToS0/cpa-plugin-privacyfilter)。
+- 本插件最初是单向脱敏插件 [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter) 的分支，仍包含其以 MIT 许可证发布的部分代码。
 - 凭据和号码规则：[rheodev/privacy-filter](https://github.com/rheodev/privacy-filter)，派生自 [packyme/privacy-filter](https://github.com/packyme/privacy-filter)
 - 插件运行时：[router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)

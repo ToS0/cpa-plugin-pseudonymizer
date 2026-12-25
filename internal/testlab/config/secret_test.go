@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -150,6 +151,9 @@ func TestConfig_LoadSecretUnreadable(t *testing.T) {
 // a secret every account on the machine can read is refused, because it is
 // the one value that makes the pseudonyms of a whole conversation reversible.
 func TestConfig_SecretFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits")
+	}
 	dir := t.TempDir()
 	cases := []struct {
 		mode     os.FileMode

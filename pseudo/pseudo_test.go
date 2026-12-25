@@ -429,7 +429,8 @@ func TestResolveSecretPath(t *testing.T) {
 	if got := pseudo.ResolveSecretPath(dir, "other.secret"); got != filepath.Join(dir, "other.secret") {
 		t.Fatalf("relative -> %q", got)
 	}
-	if got := pseudo.ResolveSecretPath(dir, "/etc/x.secret"); got != "/etc/x.secret" {
+	absolute := filepath.Join(t.TempDir(), "x.secret")
+	if got := pseudo.ResolveSecretPath(dir, absolute); got != absolute {
 		t.Fatalf("absolute -> %q", got)
 	}
 }

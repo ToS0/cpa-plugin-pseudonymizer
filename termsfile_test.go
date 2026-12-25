@@ -76,7 +76,8 @@ func TestResolveTermsFilePath(t *testing.T) {
 	if got := resolveTermsFilePath("/plugins", "terms.txt"); got != filepath.Join("/plugins", "terms.txt") {
 		t.Fatalf("relative -> %q", got)
 	}
-	if got := resolveTermsFilePath("/plugins", "/etc/terms.txt"); got != "/etc/terms.txt" {
+	absolute := filepath.Join(t.TempDir(), "terms.txt")
+	if got := resolveTermsFilePath("/plugins", absolute); got != absolute {
 		t.Fatalf("absolute -> %q", got)
 	}
 }

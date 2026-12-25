@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,12 +60,13 @@ func newAuditLog(pluginDir, path string, maxBytes int64) (*auditLog, error) {
 	// nothing is written to it, the audit stays off for this run and the
 	// log says so, while the filter keeps working: no value goes out over
 	// the wire because of a diagnostic file, so this is no reason to block.
+	// Windows has no such bits; there the directory's permissions decide.
 	st, errStat := f.Stat()
 	if errStat != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("pseudonymizer: audit.path: %w", errStat)
 	}
-	if perm := st.Mode().Perm(); perm&0o077 != 0 {
+	if perm := st.Mode().Perm(); runtime.GOOS != "windows" && perm&0o077 != 0 {
 		if errChmod := auditChmod(f, 0o600); errChmod != nil {
 			_ = f.Close()
 			log.Errorf("pseudonymizer: audit log off for this run, %s has mode %04o and could not be tightened to 0600: %v", path, perm, errChmod)

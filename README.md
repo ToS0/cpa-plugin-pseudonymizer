@@ -503,6 +503,7 @@ Main files:
 ```text
 main.go                 Plugin metadata, registration and build entry
 abi.go                  CLIProxyAPI plugin ABI adapter
+bridge_darwin_amd64.c   Entry point on Intel Macs, keeps the Go runtimes of proxy and plugin apart
 interceptor.go          Request interception: the forward path
 response.go             Return path for non-streamed responses
 stream.go               Return path for streamed responses, holdback and flush
@@ -531,6 +532,6 @@ privacyfilter => github.com/rheodev/privacy-filter
 
 ## Origin and credits
 
-- This plugin began as a fork of [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter), a one-way redaction filter, and still carries parts of its code under the MIT licence. The fork's history is kept at [ToS0/cpa-plugin-privacyfilter](https://github.com/ToS0/cpa-plugin-privacyfilter).
+- This plugin began as a fork of [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter), a one-way redaction filter, and still carries parts of its code under the MIT licence.
 - Credential and number rules: [rheodev/privacy-filter](https://github.com/rheodev/privacy-filter), forked from [packyme/privacy-filter](https://github.com/packyme/privacy-filter)
 - Plugin runtime: [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)

@@ -9,3 +9,4 @@ test-output*
 *.iml
 *.log
 *.tmp__pycache__/
+!plugin_abi.h
